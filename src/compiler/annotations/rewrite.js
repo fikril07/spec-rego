@@ -15,11 +15,23 @@ const scalarTerm = (value) => ({
   value,
 });
 
+// A float as Go writes it (%v / FormatFloat 'g' shortest): exponent form
+// outside [1e-4, 1e6), a two-digit signed exponent, -0 kept.
+function floatText(value) {
+  if (Object.is(value, -0)) return '-0';
+  if (value === 0) return '0';
+  const [mantissa, exponent] = value.toExponential().split('e');
+  const exp = Number(exponent);
+  if (exp >= -4 && exp < 6) return String(value);
+  const sign = exp < 0 ? '-' : '+';
+  return `${mantissa}e${sign}${String(Math.abs(exp)).padStart(2, '0')}`;
+}
+
 function literalTerm(value) {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return scalarTerm(value);
-  if (typeof value === 'bigint' || typeof value === 'number') {
-    const finite = typeof value === 'bigint' || Number.isFinite(value);
-    return scalarTerm(num(finite ? value : 0));
+  if (typeof value === 'bigint') return scalarTerm(num(value));
+  if (typeof value === 'number') {
+    return scalarTerm(num(Number.isFinite(value) ? floatText(value) : '0'));
   }
   if (Array.isArray(value)) {
     return { kind: 'ArrayTerm', text: '[...]', items: value.map(literalTerm) };

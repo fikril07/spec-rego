@@ -141,6 +141,19 @@ function rulePath(module, rule) {
   return path;
 }
 
+// A document annotation's identity: p[1] and p["1"] are different
+// documents, p.q and p["q"] the same one.
+function documentKey(module, rule) {
+  const parts = module.package.path.map((seg) => `s:${String(seg.value)}`);
+  parts.push(`s:${rule.ref.head.name}`);
+  for (const seg of rule.ref.path) {
+    if (seg.kind !== 'Scalar') break;
+    if (typeof seg.value === 'string') parts.push(`s:${seg.value}`);
+    else parts.push(`n:${seg.value?.text ?? String(seg.value)}`);
+  }
+  return parts.join('\u0000');
+}
+
 /** The annotations compile stage: parseAnnotations(program). */
 export function parseAnnotations(program) {
   const ordered = program.modules
@@ -176,14 +189,17 @@ export function parseAnnotations(program) {
       ? rulePath(item.module, item.target.rule)
       : item.module.package.path.map((seg) => String(seg.value));
     const registry = registries[item.scope];
-    const first = registry.get(pathKey(path));
+    const key = item.scope === 'document'
+      ? documentKey(item.module, item.target.rule)
+      : pathKey(path);
+    const first = registry.get(key);
     if (first !== undefined) {
       throw compileErrors([{
         code: CODES.type,
         message: `${item.scope} annotation redeclared: module-${first.index}.rego:${first.line}`,
       }]);
     }
-    registry.set(pathKey(path), { ...item, path });
+    registry.set(key, { ...item, path });
   }
 
   const chainOf = (module, rule, own) => {
@@ -191,7 +207,7 @@ export function parseAnnotations(program) {
     const entries = own.length === 0
       ? [{ path }]
       : [...own].reverse().map((annotation) => ({ annotations: annotation, path }));
-    const document = registries.document.get(pathKey(path));
+    const document = registries.document.get(documentKey(module, rule));
     if (document !== undefined) entries.push({ annotations: document.annotation, path });
     const pkgPath = module.package.path.map((seg) => String(seg.value));
     const pkg = registries.package.get(pathKey(pkgPath));

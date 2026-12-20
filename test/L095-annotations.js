@@ -75,6 +75,38 @@ test('a package annotation declared twice names the first', () => {
   );
 });
 
+test('exotic YAML: binary, merge override, directives, Go float text', () => {
+  const module = [
+    'package test',
+    '# METADATA',
+    '# %YAML 1.1',
+    '# ---',
+    '# title: !!binary aGVsbG8=',
+    '# custom:',
+    '#   base: &b {x: 1, y: 1}',
+    '#   merged:',
+    '#     <<: *b',
+    '#     y: 2',
+    '#   big: 1e15',
+    '#   negzero: -0.0',
+    'p := rego.metadata.rule()',
+  ].join('\n');
+  const got = value([module]);
+  assert.equal(got.title, 'hello');
+  assert.deepEqual(got.custom.merged, { x: 1, y: 2 });
+  // Numbers keep OPA's text, read back here as JSON numbers.
+  assert.equal(got.custom.big, 1e15);
+  assert.ok(Object.is(got.custom.negzero, -0));
+});
+
+test('duplicate keys collide by written form, not by type', () => {
+  const dup = 'package test\n# METADATA\n# custom:\n#   1: a\n#   \'1\': b\np := 1';
+  assert.match(failure([dup]), /^rego_parse_error/);
+  const distinct = 'package test\n# METADATA\n# custom:\n#   1: a\n#   01: b\n'
+    + 'p := rego.metadata.rule()';
+  assert.deepEqual(value([distinct]).custom, { 1: 'a', '01': 'b' });
+});
+
 test('an indented METADATA comment is no annotation', () => {
   const module = 'package test\n  # METADATA\n  # title: T\np := rego.metadata.rule()';
   assert.deepEqual(value([module]), {});

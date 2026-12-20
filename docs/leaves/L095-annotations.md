@@ -2,7 +2,8 @@
 
 A METADATA block is a column-1 comment opening with `METADATA` and the
 column-1 comment lines under it, read as YAML (block and flow collections,
-quoted and block scalars, anchors and merge keys; yaml.v3 scalar
+quoted and block scalars, anchors, merge keys, tags and
+directives; yaml.v3 scalar
 resolution, so `yes` is a string and a leading zero is octal). The block
 attaches to the next package, import or rule of its module. Its scope is
 the YAML `scope` or the target's own — package, rule, or document for an

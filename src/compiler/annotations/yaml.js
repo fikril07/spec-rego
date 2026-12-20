@@ -7,42 +7,57 @@
 // Anything malformed throws YamlError; the caller reports a parse error.
 
 
+import { BlockReader } from './yaml-block.js';
 import { FlowParser } from './yaml-flow.js';
 import {
-  applyTag, decodeDoubleQuoted, decodeSingleQuoted, fail, flowBalanced,
-  resolvePlain, stripComment, YamlError,
+  decodeDoubleQuoted, decodeSingleQuoted, fail, keyId, resolvePlain,
+  stripComment, YamlError,
 } from './yaml-scalars.js';
 
 export { YamlError };
 
-const indentOf = (line) => /^ */.exec(line)[0].length;
-const isBlank = (line) => line.trim() === '' || line.trimStart().startsWith('#');
-
-class Parser {
-  constructor(text) {
-    this.lines = text.split('\n');
-    this.pos = 0;
-    this.anchors = new Map();
-  }
-
-  peekLine() {
-    let i = this.pos;
-    while (i < this.lines.length && isBlank(this.lines[i])) i += 1;
-    return i < this.lines.length ? { index: i, line: this.lines[i], indent: indentOf(this.lines[i]) } : null;
-  }
+class Parser extends BlockReader {
 
   // The first document of the text, or a null scalar for an empty one.
   parse() {
     let next = this.peekLine();
-    if (next !== null && next.line.trim() === '---') { this.pos = next.index + 1; next = this.peekLine(); }
+    let directed = false;
+    while (next !== null && next.line.trimStart().startsWith('%')) {
+      const directive = next.line.trim();
+      if (!/^%YAML 1\.1$/.test(directive) && !/^%TAG \S+ \S+$/.test(directive)) {
+        fail('found incompatible YAML document');
+      }
+      directed = true;
+      this.pos = next.index + 1;
+      next = this.peekLine();
+    }
+    if (next !== null && (next.line.trim() === '---' || next.line.trimStart().startsWith('--- '))) {
+      const rest = next.line.trimStart().slice(3).trim();
+      this.pos = next.index + 1;
+      if (rest !== '' && !rest.startsWith('#')) {
+        const node = this.parseInlineText(rest, next.indent - 1, next.indent);
+        // A flow mapping document ends the read: trailing lines are unread.
+        if (!/^(&\S+\s+|!\S+\s+)*\{/.test(rest)) this.checkRest();
+        return node;
+      }
+      next = this.peekLine();
+    } else if (directed) {
+      fail('did not find expected <document start>');
+    } else if (next !== null && next.line.trim() === '...') {
+      fail('did not find expected node content');
+    }
     if (next === null || next.line.trim() === '...') return resolvePlain('');
     if (next.line.includes('\t') && /^\s*\t/.test(next.line)) fail('found a tab character that violates indentation');
     const node = this.parseBlock(next.indent);
+    if (!/^(&\S+\s+|!\S+\s+)*\{/.test(next.line.slice(next.indent))) this.checkRest();
+    return node;
+  }
+
+  checkRest() {
     const rest = this.peekLine();
     if (rest !== null && rest.line.trim() !== '...' && rest.line.trim() !== '---') {
       fail('mapping values are not allowed in this context');
     }
-    return node;
   }
 
   parseBlock(minIndent) {
@@ -60,49 +75,21 @@ class Parser {
 
   // [keyText, restText] when `content` opens a mapping entry, else null.
   mappingKey(content) {
-    if (content.startsWith('? ')) return ['?', content.slice(2)];
+    if (/^\?[ \t]/.test(content)) return ['?', content.slice(2)];
     let depth = 0;
     for (let i = 0; i < content.length; i += 1) {
       const ch = content[i];
       if (ch === '"' || ch === "'") {
         const [, end] = ch === '"' ? decodeDoubleQuoted(content, i) : decodeSingleQuoted(content, i);
         i = end - 1;
-      } else if (ch === '[' || ch === '{') depth += 1;
-      else if (ch === ']' || ch === '}') depth -= 1;
-      else if (ch === ':' && depth === 0 && (i + 1 === content.length || content[i + 1] === ' ')) {
+      } else if ('[{'.includes(ch)) depth += 1;
+      else if (']}'.includes(ch)) depth -= 1;
+      else if (ch === ':' && depth === 0 && /[ \t]/.test(content[i + 1] ?? ' ')) {
         const key = content.slice(0, i).trim();
-        if (key === '') return null;
-        return [key, content.slice(i + 1).trim()];
-      } else if (ch === '#' && i > 0 && content[i - 1] === ' ' && depth === 0) return null;
+        return key === '' ? null : [key, content.slice(i + 1).trim()];
+      } else if (ch === '#' && depth === 0 && content[i - 1] === ' ') return null;
     }
     return null;
-  }
-
-  parseSeq(indent) {
-    const items = [];
-    for (;;) {
-      const next = this.peekLine();
-      if (next === null || next.indent !== indent) break;
-      const content = next.line.slice(indent);
-      if (!(content === '-' || content.startsWith('- '))) break;
-      const rest = content.slice(1).trimStart();
-      const restIndent = indent + (content.length - rest.length);
-      this.pos = next.index;
-      if (rest === '') {
-        this.pos = next.index + 1;
-        const inner = this.peekLine();
-        items.push(inner !== null && inner.indent > indent ? this.parseBlock(inner.indent) : resolvePlain(''));
-      } else if (this.mappingKey(rest) !== null) {
-        // A mapping whose first entry shares the dash line: rewrite the line
-        // in place at its own indent and read the mapping from there.
-        this.lines[next.index] = ' '.repeat(restIndent) + rest;
-        items.push(this.parseMap(restIndent));
-      } else {
-        this.lines[next.index] = ' '.repeat(restIndent) + rest;
-        items.push(this.parseInlineValue(indent, restIndent));
-      }
-    }
-    return { kind: 'seq', items };
   }
 
   parseMap(indent) {
@@ -119,31 +106,52 @@ class Parser {
       this.pos = next.index + 1;
       let key;
       let valueText = rest;
+      let value = null;
       if (keyText === '?') {
+        if (this.mappingKey(rest) !== null) fail('mapping values are not allowed in this context');
         key = this.parseFlowOrScalar(rest);
         const colon = this.peekLine();
-        if (colon === null || colon.indent !== indent || !colon.line.slice(indent).startsWith(':')) {
-          fail('did not find expected node content');
+        if (colon !== null && colon.indent === indent && colon.line.slice(indent).startsWith(':')) {
+          valueText = colon.line.slice(indent + 1).trim();
+          this.pos = colon.index + 1;
+        } else {
+          // An explicit key with no ':' entry has a null value (!!set).
+          value = resolvePlain('');
         }
-        valueText = colon.line.slice(indent + 1).trim();
-        this.pos = colon.index + 1;
       } else {
         key = this.parseFlowOrScalar(keyText);
       }
-      const value = valueText === ''
-        ? this.parseNested(indent)
-        : this.parseInlineText(valueText, indent);
-      if (key.kind === 'scalar' && key.raw === '<<') {
-        this.mergeInto(entries, seen, value);
-        continue;
+      if (value === null) {
+        value = valueText === ''
+          ? this.parseNested(indent)
+          : this.parseInlineText(valueText, indent);
       }
-      const id = key.kind === 'scalar' ? `${key.tag}:${String(key.value)}` : key.kind;
-      if (key.kind === 'scalar' && seen.has(id)) fail(`mapping key "${key.raw}" already defined`);
-      seen.set(id, entries.length);
-      entries.push([key, value]);
+      this.addEntry(entries, seen, key, value);
     }
     if (entries.length === 0) fail('did not find expected key');
     return { kind: 'map', entries };
+  }
+
+  addEntry(entries, seen, key, value) {
+    if (key.kind === 'scalar' && key.raw === '<<') {
+      if (seen.has('<<')) fail('mapping key "<<" already defined');
+      seen.set('<<', { index: -1, explicit: true });
+      this.mergeInto(entries, seen, value);
+      return;
+    }
+    const id = keyId(key);
+    const prior = seen.get(id);
+    if (key.kind === 'scalar' && prior?.explicit) {
+      fail(`mapping key "${key.raw}" already defined`);
+    }
+    if (prior !== undefined && key.kind === 'scalar') {
+      // An explicit key overrides a merged one, wherever it stands.
+      entries[prior.index] = [key, value];
+      prior.explicit = true;
+      return;
+    }
+    seen.set(id, { index: entries.length, explicit: true });
+    entries.push([key, value]);
   }
 
   mergeInto(entries, seen, value) {
@@ -151,8 +159,11 @@ class Parser {
     for (const source of sources) {
       if (source.kind !== 'map') fail('cannot merge a non-mapping');
       for (const [k, v] of source.entries) {
-        const id = k.kind === 'scalar' ? `${k.tag}:${String(k.value)}` : k.kind;
-        if (!seen.has(id)) { seen.set(id, entries.length); entries.push([k, v]); }
+        const id = keyId(k);
+        if (!seen.has(id)) {
+          seen.set(id, { index: entries.length, explicit: false });
+          entries.push([k, v]);
+        }
       }
     }
   }
@@ -180,21 +191,13 @@ class Parser {
   }
 
   parseInlineText(text, parentIndent, ownIndent = parentIndent + 1) {
-    let rest = text;
-    let anchor = null;
-    let tag = null;
-    for (;;) {
-      const m = /^(&[^\s[\]{},]+|![^\s[\]{},]*)\s+/.exec(rest);
-      if (m === null) break;
-      if (m[1].startsWith('&')) anchor = m[1].slice(1);
-      else tag = m[1];
-      rest = rest.slice(m[0].length);
-    }
+    const [anchor, tag, rest] = this.properties(text);
     let node;
-    if (rest === '') {
+    if (rest === '' || rest.startsWith('#')) {
       node = this.parseNested(parentIndent);
     } else if (rest.startsWith('|') || rest.startsWith('>')) {
-      node = { kind: 'scalar', tag: 'str', value: this.parseBlockScalar(rest, parentIndent), raw: rest };
+      const value = this.parseBlockScalar(rest, parentIndent);
+      node = { kind: 'scalar', tag: 'str', value, raw: value };
     } else if (rest.startsWith('*')) {
       const name = rest.slice(1).split(/\s/)[0];
       if (!this.anchors.has(name)) fail(`unknown anchor '${name}' referenced`);
@@ -204,14 +207,15 @@ class Parser {
     } else {
       node = this.parsePlainScalar(rest, parentIndent, ownIndent);
     }
-    if (tag !== null && node.kind === 'scalar') node = applyTag(tag, node);
-    if (anchor !== null) this.anchors.set(anchor, node);
-    return node;
+    return this.finish(node, anchor, tag);
   }
 
-  // Flow/quoted text may run over following lines until it balances.
   parsePlainScalar(rest, parentIndent, ownIndent) {
-    // A plain scalar; more-indented lines that open no entry fold into it.
+    if (/^[-?:](\s|$)/.test(rest) || '%@`,'.includes(rest[0])) {
+      fail('found character that cannot start any token');
+    }
+    // A plain scalar; more-indented lines that open no entry fold into it,
+    // a blank line between them becoming a newline.
     let value = stripComment(rest).trim();
     for (;;) {
       const next = this.peekLine();
@@ -219,74 +223,33 @@ class Parser {
       const content = next.line.slice(next.indent);
       if (this.mappingKey(content) !== null && next.indent === ownIndent) break;
       if (content === '-' || content.startsWith('- ')) break;
+      const blanks = next.index - this.pos;
       this.pos = next.index + 1;
-      value += ` ${stripComment(content).trim()}`;
+      value += blanks === 0
+        ? ` ${stripComment(content).trim()}`
+        : `${'\n'.repeat(blanks)}${stripComment(content).trim()}`;
     }
     if (value.includes(': ')) fail('mapping values are not allowed in this context');
     return resolvePlain(value);
   }
 
-  gatherFlow(text) {
-    let gathered = text;
-    while (!flowBalanced(gathered)) {
-      if (this.pos >= this.lines.length) break;
-      gathered += `\n${this.lines[this.pos]}`;
-      this.pos += 1;
-    }
-    return gathered;
-  }
-
-  parseBlockScalar(header, parentIndent) {
-    const m = /^([|>])([+-]?)([0-9]?)\s*(?:#.*)?$/.exec(header);
-    if (m === null) fail('did not find expected comment or line break');
-    const [, style, chomp, digit] = m;
-    const collected = [];
-    let blockIndent = digit === '' ? null : parentIndent + Number(digit);
-    while (this.pos < this.lines.length) {
-      const line = this.lines[this.pos];
-      if (line.trim() === '') { collected.push(''); this.pos += 1; continue; }
-      const indent = indentOf(line);
-      if (blockIndent === null) {
-        if (indent <= parentIndent) break;
-        blockIndent = indent;
-      }
-      if (indent < blockIndent) break;
-      collected.push(line.slice(blockIndent));
-      this.pos += 1;
-    }
-    let trailing = 0;
-    while (collected.length > 0 && collected[collected.length - 1] === '') {
-      collected.pop();
-      trailing += 1;
-    }
-    let body;
-    if (style === '|') body = collected.join('\n');
-    else {
-      body = '';
-      collected.forEach((line, i) => {
-        if (i === 0) body = line;
-        else if (line === '') body += '\n';
-        else if (collected[i - 1] === '') body += line;
-        else body += ` ${line}`;
-      });
-    }
-    if (chomp === '-') return body;
-    if (chomp === '+') return body === '' ? '\n'.repeat(trailing) : `${body}\n${'\n'.repeat(trailing)}`;
-    return body === '' ? '' : `${body}\n`;
-  }
-
   parseFlowOrScalar(text) {
-    if (!'[{\'"*'.includes(text[0] ?? '')) return resolvePlain(stripComment(text).trim());
-    const flow = new FlowParser(text, this.anchors);
-    const node = flow.parseNode();
-    flow.skipSpace();
-    if (!flow.atEnd()) fail('did not find expected node content');
-    return node;
+    const [anchor, tag, rest] = this.properties(text);
+    let node;
+    if (rest === '') node = resolvePlain('');
+    else if (!'[{\'"*'.includes(rest[0])) node = resolvePlain(stripComment(rest).trim());
+    else {
+      const flow = new FlowParser(rest, this.anchors);
+      node = flow.parseNode();
+      flow.skipSpace();
+      if (!flow.atEnd()) fail('did not find expected node content');
+    }
+    return this.finish(node, anchor, tag);
   }
 }
 
-
 export function parseYaml(text) {
+  if (text.includes('\ufeff')) fail('found character that cannot start any token');
   if (text.includes('\t')) {
     for (const line of text.split('\n')) {
       if (/^\s*\t/.test(line) || line.startsWith('\t')) fail('found a tab character that violates indentation');

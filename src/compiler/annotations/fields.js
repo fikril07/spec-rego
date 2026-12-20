@@ -13,11 +13,12 @@ function scalarText(node) {
   // yaml.v3 decoding a scalar into a string keeps its written form.
   if (node.kind !== 'scalar') throw parseError('yaml: cannot unmarshal into string');
   if (node.tag === 'null') return '';
-  return node.tag === 'str' || node.tag === 'timestamp' ? String(node.value) : node.raw;
+  return node.tag === 'str' ? String(node.value) : node.raw;
 }
 
 function boolField(node) {
   if (node.kind !== 'scalar') throw parseError('yaml: cannot unmarshal into bool');
+  if (node.tag === 'null') return false;
   if (node.tag === 'bool') return node.value;
   if (node.tag === 'str') {
     // yaml.v3's bool decoder also takes the YAML 1.1 spellings.
@@ -106,18 +107,25 @@ function refPath(text) {
 
 // A YAML node as a plain JSON-like value (custom maps, schema definitions):
 // mapping keys become strings, timestamps their RFC 3339 text.
-function plainValue(node) {
+function plainValue(node, what = 'custom') {
   if (node.kind === 'scalar') {
     if (node.tag === 'null') return null;
     if (node.tag === 'int' || node.tag === 'float' || node.tag === 'bool') return node.value;
+    if (node.tag === 'timestamp' && /[-+](\d{2}):\d{2}$/.test(node.value)
+      && Number(/[-+](\d{2}):\d{2}$/.exec(node.value)[1]) > 23) {
+      // Go's time.Time refuses to marshal a zone offset past 23 hours.
+      throw regoError(CODES.compile,
+        `invalid ${what} annotation ast: interface conversion: json: error calling `
+        + 'MarshalJSON for type *time.Time: timezone hour outside of range [0,23]');
+    }
     return String(node.value);
   }
-  if (node.kind === 'seq') return node.items.map(plainValue);
+  if (node.kind === 'seq') return node.items.map((item) => plainValue(item, what));
   const out = {};
   for (const [key, value] of node.entries) {
     if (key.kind !== 'scalar') throw parseError('yaml: cannot unmarshal into string');
     if (key.tag === 'null') continue;
-    out[scalarText(key)] = plainValue(value);
+    out[scalarText(key)] = plainValue(value, what);
   }
   return out;
 }
@@ -130,7 +138,7 @@ function schemaOf(item) {
   if (path === null || (path[0] !== 'data' && path[0] !== 'input')) {
     throw parseError('invalid document reference');
   }
-  if (value.kind === 'map') return { definition: plainValue(value), path };
+  if (value.kind === 'map') return { definition: plainValue(value, 'schema'), path };
   if (value.kind === 'scalar' && value.tag === 'str') {
     const schema = refPath(value.value);
     if (schema === null || schema[0] !== 'schema') throw parseError('invalid schema reference');
