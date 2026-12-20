@@ -28,3 +28,16 @@ test('a refused operand names its position', () => {
       === 'semver.compare: operand 1: string "1" is not a valid SemVer',
   );
 });
+
+test('a refused operand is quoted the Go way', () => {
+  assert.throws(
+    () => rego({ query: 'x := semver.compare("a\\u0001b", "1.0.0")', strict: true }),
+    (err) => err.message
+      === 'semver.compare: operand 1: string "a\\x01b" is not a valid SemVer',
+  );
+  assert.throws(
+    () => rego({ query: 'x := semver.compare("a\\ufeffb", "1.0.0")', strict: true }),
+    (err) => err.message
+      === 'semver.compare: operand 1: string "a\\ufeffb" is not a valid SemVer',
+  );
+});

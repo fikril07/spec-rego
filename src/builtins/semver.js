@@ -79,6 +79,35 @@ function compareSemver(a, b) {
   return Math.sign(a.prerelease.length - b.prerelease.length);
 }
 
+// Go's %q quoting of a string, as OPA's refusal writes it: the named
+// escapes, a printable rune (letters, marks, numbers, punctuation,
+// symbols and the plain space) as itself, and any other rune as
+// \x, \u or \U by width.
+const PRINTABLE = /^[\p{L}\p{M}\p{N}\p{P}\p{S}]$/u;
+const NAMED = {
+  '\x07': '\\a', '\b': '\\b', '\f': '\\f', '\n': '\\n',
+  '\r': '\\r', '\t': '\\t', '\v': '\\v', '\\': '\\\\', '"': '\\"',
+};
+
+function quote(s) {
+  let out = '"';
+  for (const ch of s) {
+    if (NAMED[ch] !== undefined) {
+      out += NAMED[ch];
+    } else if (ch === ' ' || PRINTABLE.test(ch)) {
+      out += ch;
+    } else {
+      const cp = ch.codePointAt(0);
+      out += cp < 0x80
+        ? `\\x${cp.toString(16).padStart(2, '0')}`
+        : cp < 0x10000
+          ? `\\u${cp.toString(16).padStart(4, '0')}`
+          : `\\U${cp.toString(16).padStart(8, '0')}`;
+    }
+  }
+  return `${out}"`;
+}
+
 defineBuiltin('semver.is_valid', {
   fn: ([a]) => parseSemver(a) !== null,
 });
@@ -90,7 +119,7 @@ defineBuiltin('semver.compare', {
     if (left === null) {
       throw builtinError(
         'semver.compare',
-        `operand 1: string ${JSON.stringify(a)} is not a valid SemVer`,
+        `operand 1: string ${quote(a)} is not a valid SemVer`,
       );
     }
     operandOf('semver.compare', 2, b, 'string');
@@ -98,7 +127,7 @@ defineBuiltin('semver.compare', {
     if (right === null) {
       throw builtinError(
         'semver.compare',
-        `operand 2: string ${JSON.stringify(b)} is not a valid SemVer`,
+        `operand 2: string ${quote(b)} is not a valid SemVer`,
       );
     }
     return num(compareSemver(left, right));
