@@ -12,7 +12,7 @@ export function fail(code, expr) {
 export const node = (k, fields = {}) => ({ k, factor: 1, ...fields });
 
 export const concatOf = (items) => (items.length === 1 ? items[0] : node('concat', {
-  items, factor: Math.max(1, ...items.map((item) => item.factor)),
+  items, factor: items.reduce((m, item) => Math.max(m, item.factor), 1),
 }));
 
 export function literal(cp, flags) {

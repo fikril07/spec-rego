@@ -5,10 +5,48 @@
 // for a missing `]`, the operator for a repetition error, and so on.
 // A counted repetition may not multiply a counted repetition inside
 // it past 1000: `(a{100}){100}` is an invalid repeat count, while
-// `(a{100}){10}` and `(a*){1000}` are fine.
+// `(a{100}){10}` and `(a*){1000}` are fine. An expression nested
+// past Go's height limit (999, leaves at height 0, an alternation
+// of single characters counting as a leaf the way Go simplifies it
+// to a class) is `expression nests too deeply`. Groups are parsed
+// with an explicit stack, so transparent nesting Go accepts at any
+// depth (`(?:` repeated) does not exhaust the JS call stack.
 
 import { characterClass, escapeAtom } from './escape.js';
 import { MAX_REPEAT, concatOf, fail, literal, node } from './syntax.js';
+
+const MAX_HEIGHT = 999;
+
+function heightOf(root) {
+  const heights = new Map();
+  const stack = [[root, false]];
+  while (stack.length > 0) {
+    const [item, expanded] = stack.pop();
+    if (!expanded) {
+      stack.push([item, true]);
+      if (item.k === 'alt') for (const b of item.branches) stack.push([b, false]);
+      else if (item.k === 'concat') for (const b of item.items) stack.push([b, false]);
+      else if (item.child) stack.push([item.child, false]);
+      continue;
+    }
+    let height = 0;
+    if (item.k === 'alt') {
+      const leaf = item.branches.every(
+        (b) => b.k === 'char' || b.k === 'empty'
+          || (b.k === 'concat' && b.items.length === 0),
+      );
+      if (!leaf) height = 1 + item.branches.reduce((m, b) => Math.max(m, heights.get(b)), 0);
+    } else if (item.k === 'concat') {
+      if (item.items.length > 0) {
+        height = 1 + item.items.reduce((m, b) => Math.max(m, heights.get(b)), 0);
+      }
+    } else if (item.child) {
+      height = 1 + heights.get(item.child);
+    }
+    heights.set(item, height);
+  }
+  return heights.get(root);
+}
 
 class Parser {
   constructor(pattern) {
@@ -29,21 +67,64 @@ class Parser {
   }
 
   parse() {
-    const ast = this.alternation();
-    if (this.i < this.points.length) fail('unexpected )', this.pattern);
-    return { ast, groupCount: this.groups, groupNames: this.names };
-  }
-
-  alternation() {
-    const branches = [this.concatenation()];
-    while (this.peek() === '|') {
-      this.i += 1;
-      branches.push(this.concatenation());
+    // One frame per open group; the bottom frame is the whole pattern.
+    const root = {
+      flags: this.flags, branches: [], items: [], capture: null,
+    };
+    const stack = [root];
+    const top = () => stack[stack.length - 1];
+    const finishFrame = (frame) => {
+      frame.branches.push(concatOf(frame.items));
+      const inner = frame.branches.length === 1
+        ? frame.branches[0]
+        : node('alt', {
+          branches: frame.branches,
+          factor: frame.branches.reduce((m, b) => Math.max(m, b.factor), 1),
+        });
+      return frame.capture === null
+        ? inner
+        : node('capture', {
+          index: frame.capture, child: inner, factor: inner.factor,
+        });
+    };
+    while (this.i < this.points.length) {
+      const frame = top();
+      this.flags = frame.flags;
+      const ch = this.peek();
+      if (ch === '|') {
+        this.i += 1;
+        frame.branches.push(concatOf(frame.items));
+        frame.items = [];
+        continue;
+      }
+      if (ch === ')') {
+        if (stack.length === 1) fail('unexpected )', this.pattern);
+        this.i += 1;
+        stack.pop();
+        const done = finishFrame(frame);
+        this.flags = top().flags;
+        top().items.push(this.repeated(done));
+        continue;
+      }
+      const operator = this.repeatOperator();
+      if (operator !== null) {
+        const lazy = this.peek([...operator.text].length) === '?' ? '?' : '';
+        fail('missing argument to repetition operator', operator.text + lazy);
+      }
+      if (ch === '(') {
+        const opened = this.groupHeader(frame);
+        if (opened !== null) stack.push(opened);
+        continue;
+      }
+      const atom = this.atom();
+      frame.items.push(this.repeated(atom));
     }
-    if (branches.length === 1) return branches[0];
-    return node('alt', {
-      branches, factor: Math.max(...branches.map((branch) => branch.factor)),
-    });
+    if (stack.length > 1) fail('missing closing )', this.pattern);
+    const ast = finishFrame(root);
+    if (heightOf(ast) > MAX_HEIGHT) {
+      fail('expression nests too deeply', this.pattern);
+    }
+    return { ast, groupCount: this.groups, groupNames: this.names };
   }
 
   // A repeat operator at the cursor, as {min, max, text}, or null
@@ -64,21 +145,6 @@ class Parser {
       fail('invalid repeat count', match[0]);
     }
     return { min, max, text: match[0], counted: true };
-  }
-
-  concatenation() {
-    const items = [];
-    while (this.i < this.points.length && this.peek() !== '|' && this.peek() !== ')') {
-      const operator = this.repeatOperator();
-      if (operator !== null) {
-        const lazy = this.peek([...operator.text].length) === '?' ? '?' : '';
-        fail('missing argument to repetition operator', operator.text + lazy);
-      }
-      const atom = this.atom();
-      if (atom === null) continue; // a (?flags) directive
-      items.push(this.repeated(atom));
-    }
-    return concatOf(items);
   }
 
   repeated(atom) {
@@ -116,7 +182,6 @@ class Parser {
 
   atom() {
     const ch = this.peek();
-    if (ch === '(') return this.group();
     if (ch === '[') return characterClass(this);
     if (ch === '.') {
       this.i += 1;
@@ -135,40 +200,40 @@ class Parser {
     return literal(ch.codePointAt(0), this.flags);
   }
 
-  group() {
+  // Consumes a group header at `(`. Returns the new frame to push,
+  // or null for a `(?flags)` directive, which restyles the frame.
+  groupHeader(frame) {
     const start = this.i;
     this.i += 1;
-    if (this.peek() !== '?') return this.capture(start, null);
+    if (this.peek() !== '?') return this.captureFrame(frame, null);
     const after = this.peek(1);
     if (after === ':') {
       this.i += 2;
-      return this.scoped(this.flags);
+      return {
+        flags: { ...frame.flags }, branches: [], items: [], capture: null,
+      };
     }
-    if (after === 'P' && this.peek(2) === '<') return this.namedCapture(start, 3);
-    if (after === '<' && this.peek(2) !== undefined) return this.namedCapture(start, 2);
-    return this.perlGroup(start);
+    if (after === 'P' && this.peek(2) === '<') {
+      return this.namedCapture(frame, start, 3);
+    }
+    if (after === '<' && this.peek(2) !== undefined) {
+      return this.namedCapture(frame, start, 2);
+    }
+    return this.perlGroup(frame, start);
   }
 
-  capture(_start, name) {
+  captureFrame(frame, name) {
     this.groups += 1;
-    const index = this.groups;
     this.names.push(name);
-    const inner = this.scoped(this.flags);
-    return node('capture', { index, child: inner, factor: inner.factor });
+    return {
+      flags: { ...frame.flags },
+      branches: [],
+      items: [],
+      capture: this.groups,
+    };
   }
 
-  // The body of a group under `flags`, through its closing `)`.
-  scoped(flags) {
-    const saved = this.flags;
-    this.flags = { ...flags };
-    const inner = this.alternation();
-    if (this.peek() !== ')') fail('missing closing )', this.pattern);
-    this.i += 1;
-    this.flags = saved;
-    return inner;
-  }
-
-  namedCapture(start, prefix) {
+  namedCapture(frame, start, prefix) {
     const rest = this.text(start, this.points.length);
     const close = rest.indexOf('>');
     if (close === -1) {
@@ -182,10 +247,10 @@ class Parser {
       fail('invalid named capture', [...rest].slice(0, close + 1).join(''));
     }
     this.i = start + close + 1;
-    return this.capture(start, name);
+    return this.captureFrame(frame, name);
   }
 
-  perlGroup(start) {
+  perlGroup(frame, start) {
     let j = start + 2;
     const set = [];
     while (this.points[j] !== undefined && 'imsU'.includes(this.points[j])) set.push(this.points[j++]);
@@ -204,15 +269,16 @@ class Parser {
       const expr = this.text(start, Math.min(j + 1, this.points.length));
       fail('invalid or unsupported Perl syntax', expr);
     }
-    const flags = { ...this.flags };
+    const flags = { ...frame.flags };
     for (const flag of set) flags[flag] = true;
     for (const flag of clear) flags[flag] = false;
     this.i = j + 1;
     if (end === ')') {
+      frame.flags = flags;
       this.flags = flags;
       return null;
     }
-    return this.scoped(flags);
+    return { flags, branches: [], items: [], capture: null };
   }
 }
 

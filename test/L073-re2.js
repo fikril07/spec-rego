@@ -40,3 +40,10 @@ test('a bad pattern is a builtin error in Go words', () => {
     (err) => err.message === 'regex.match: operand 1 must be string but got number',
   );
 });
+
+test('nesting past Go height limit is refused, transparent nesting is not', () => {
+  const deep = '('.repeat(1000) + 'a' + ')'.repeat(1000);
+  assert.equal(value('x := regex.is_valid(input.p)', { input: JSON.stringify({ p: deep }) }), false);
+  const transparent = '(?:'.repeat(10000) + 'a' + ')'.repeat(10000);
+  assert.equal(value('x := regex.match(input.p, "a")', { input: JSON.stringify({ p: transparent }) }), true);
+});

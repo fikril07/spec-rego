@@ -127,23 +127,31 @@ export function compileEngine(ast, groupCount, groupNames, pattern) {
     let matched = null;
     const seen = new Set();
 
+    // Iterative epsilon closure in priority (depth-first) order, so
+    // a long alternation's split chain cannot exhaust the JS stack.
     function add(list, pc, caps, pos) {
-      if (seen.has(pc)) return;
-      seen.add(pc);
-      const instr = prog[pc];
-      if (instr.op === 'jmp') {
-        add(list, instr.x, caps, pos);
-      } else if (instr.op === 'split') {
-        add(list, instr.x, caps, pos);
-        add(list, instr.y, caps, pos);
-      } else if (instr.op === 'save') {
-        const next = caps.slice();
-        next[instr.slot] = pos;
-        add(list, pc + 1, next, pos);
-      } else if (instr.op === 'assert') {
-        if (assertionHolds(instr.kind, points, pos)) add(list, pc + 1, caps, pos);
-      } else {
-        list.push({ pc, caps });
+      const stack = [[pc, caps]];
+      while (stack.length > 0) {
+        const [at, threadCaps] = stack.pop();
+        if (seen.has(at)) continue;
+        seen.add(at);
+        const instr = prog[at];
+        if (instr.op === 'jmp') {
+          stack.push([instr.x, threadCaps]);
+        } else if (instr.op === 'split') {
+          stack.push([instr.y, threadCaps]);
+          stack.push([instr.x, threadCaps]);
+        } else if (instr.op === 'save') {
+          const next = threadCaps.slice();
+          next[instr.slot] = pos;
+          stack.push([at + 1, next]);
+        } else if (instr.op === 'assert') {
+          if (assertionHolds(instr.kind, points, pos)) {
+            stack.push([at + 1, threadCaps]);
+          }
+        } else {
+          list.push({ pc: at, caps: threadCaps });
+        }
       }
     }
 
