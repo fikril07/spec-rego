@@ -45,26 +45,32 @@ function isLower(ch) {
   return ch >= 'a' && ch <= 'z';
 }
 
-// The chunk starting at layout[i], as {std, text, form}, or null when
-// the text there is literal. `form` carries a zone chunk's shape or a
-// fraction chunk's separator and width.
-function chunkAt(layout, i) {
-  const rest = layout.slice(i);
-  const word = (text, std, guarded) => {
-    if (!rest.startsWith(text)) return null;
-    if (guarded && isLower(rest[text.length] ?? '')) return null;
-    return { std, text };
-  };
-  switch (layout[i]) {
+function word(rest, text, std, guarded) {
+  if (!rest.startsWith(text)) return null;
+  if (guarded && isLower(rest[text.length] ?? '')) return null;
+  return { std, text };
+}
+
+// The alphabetic chunks: month and weekday names, MST, PM/pm.
+function alphaChunk(rest, ch) {
+  switch (ch) {
     case 'J':
-      return word('January', 'longMonth') ?? word('Jan', 'month', true);
+      return word(rest, 'January', 'longMonth') ?? word(rest, 'Jan', 'month', true);
     case 'M':
-      return word('Monday', 'longWeekday') ?? word('Mon', 'weekday', true)
-        ?? word('MST', 'tzName');
+      return word(rest, 'Monday', 'longWeekday') ?? word(rest, 'Mon', 'weekday', true)
+        ?? word(rest, 'MST', 'tzName');
     case 'P':
-      return word('PM', 'PM');
+      return word(rest, 'PM', 'PM');
     case 'p':
-      return word('pm', 'pm');
+      return word(rest, 'pm', 'pm');
+    default:
+      return null;
+  }
+}
+
+// The numeric chunks, and the underscore day/year-day forms.
+function digitChunk(rest, ch) {
+  switch (ch) {
     case '0': {
       if (rest.startsWith('002')) return { std: 'zeroYearDay', text: '002' };
       const std = ZERO_CHUNKS[rest[1]];
@@ -82,36 +88,50 @@ function chunkAt(layout, i) {
       if (rest.startsWith('_2006')) return null;
       return rest.startsWith('__2')
         ? { std: 'yearDay', text: '__2' }
-        : word('_2', 'underDay');
+        : word(rest, '_2', 'underDay');
     case '3':
       return { std: 'hour12', text: '3' };
     case '4':
       return { std: 'minute', text: '4' };
     case '5':
       return { std: 'second', text: '5' };
-    case '-':
-    case 'Z': {
-      for (const form of ZONE_FORMS) {
-        const text = layout[i] + form;
-        if (rest.startsWith(text)) {
-          return { std: layout[i] === 'Z' ? 'isoTZ' : 'numTZ', text, form };
-        }
-      }
-      return null;
-    }
-    case '.':
-    case ',': {
-      const run = /^[.,](0+|9+)/.exec(rest);
-      if (run === null) return null;
-      return {
-        std: run[1][0] === '0' ? 'frac0' : 'frac9',
-        text: run[0],
-        form: { sep: layout[i], width: run[1].length },
-      };
-    }
     default:
       return null;
   }
+}
+
+// A zone chunk (-0700 / Z0700 shapes) or a fractional-second chunk.
+function zoneOrFractionChunk(rest, ch) {
+  if (ch === '-' || ch === 'Z') {
+    for (const form of ZONE_FORMS) {
+      const text = ch + form;
+      if (rest.startsWith(text)) {
+        return { std: ch === 'Z' ? 'isoTZ' : 'numTZ', text, form };
+      }
+    }
+    return null;
+  }
+  if (ch === '.' || ch === ',') {
+    const run = /^[.,](0+|9+)/.exec(rest);
+    if (run === null) return null;
+    return {
+      std: run[1][0] === '0' ? 'frac0' : 'frac9',
+      text: run[0],
+      form: { sep: ch, width: run[1].length },
+    };
+  }
+  return null;
+}
+
+// The chunk starting at layout[i], as {std, text, form}, or null when
+// the text there is literal. `form` carries a zone chunk's shape or a
+// fraction chunk's separator and width.
+function chunkAt(layout, i) {
+  const rest = layout.slice(i);
+  const ch = layout[i];
+  if ('JMPp'.includes(ch)) return alphaChunk(rest, ch);
+  if ('012345_'.includes(ch)) return digitChunk(rest, ch);
+  return zoneOrFractionChunk(rest, ch);
 }
 
 /**

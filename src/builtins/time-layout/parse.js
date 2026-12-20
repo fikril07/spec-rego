@@ -209,7 +209,7 @@ export function parseWithLayout(layout, value) {
       fraction(found[1]);
       rest = rest.slice(found[0].length);
     },
-    frac9: (chunk) => {
+    frac9: () => {
       const found = /^[.,]([0-9]+)/.exec(rest);
       if (found !== null) {
         fraction(found[1]);
