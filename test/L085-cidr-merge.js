@@ -33,3 +33,14 @@ test('a bare IPv4 address is its classful network', () => {
     (err) => err.message === 'net.cidr_merge: IPv6 invalid: needs prefix length',
   );
 });
+
+test('an IPv6 range over the mapped space absorbs IPv4 entries', () => {
+  assert.deepEqual(
+    value('x := net.cidr_merge(["10.0.0.0/8", "::/0"])'),
+    ['::/0'],
+  );
+  assert.deepEqual(
+    value('x := net.cidr_merge(["192.168.1.77", "10.0.0.0/8"])'),
+    ['10.0.0.0/8', '192.168.1.77/24'],
+  );
+});

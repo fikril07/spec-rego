@@ -8,3 +8,5 @@ host bits; a bare IPv6 address is refused with `IPv6 invalid:
 needs prefix length`. An IPv4-mapped network of prefix 96 or
 more merges as IPv4. Overlapping and adjacent ranges merge, and
 each merged range is written as its minimal CIDR decomposition.
+An IPv6 range covering the whole IPv4-mapped space absorbs every
+IPv4 entry.

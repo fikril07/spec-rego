@@ -6,7 +6,10 @@
 // refused with `IPv6 invalid: needs prefix length`. An
 // IPv4-mapped network of prefix 96 or more merges as IPv4.
 // Overlapping and adjacent ranges merge, and each merged range is
-// written as its minimal CIDR decomposition.
+// written as its minimal CIDR decomposition. A bare address whose
+// range merges with nothing keeps its host bits in the output,
+// and an IPv6 range covering the whole IPv4-mapped space (as
+// `::/0` or `::/1` does) absorbs every IPv4 entry.
 
 import { builtinError } from '../core/operands.js';
 import { defineBuiltin } from '../core/registry.js';
@@ -77,30 +80,42 @@ defineBuiltin(NAME, {
       }
       return entryOf(element);
     });
-    const out = [];
-    for (const family of [4, 6]) {
-      const mine = entries.filter((e) => e.net.family === family);
-      if (mine.length === 0) continue;
-      if (mine.length === 1 && mine[0].bare !== null) {
-        out.push(mine[0].bare);
-        continue;
-      }
+    const MAPPED = 0xFFFF00000000n;
+    const groupsOf = (family) => {
       const bits = family === 4 ? 32 : 128;
-      const ranges = mine
-        .map((e) => [e.net.value, e.net.value + 2n ** BigInt(bits - e.net.ones) - 1n])
-        .sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0));
-      let [start, end] = ranges[0];
-      for (const [s, e] of ranges.slice(1)) {
-        if (s <= end + 1n) {
-          if (e > end) end = e;
+      const ranges = entries
+        .filter((e) => e.net.family === family)
+        .map((e) => ({
+          start: e.net.value,
+          end: e.net.value + 2n ** BigInt(bits - e.net.ones) - 1n,
+          bare: e.bare,
+          count: 1,
+        }))
+        .sort((x, y) => (x.start < y.start ? -1 : x.start > y.start ? 1 : 0));
+      const groups = [];
+      for (const range of ranges) {
+        const last = groups[groups.length - 1];
+        if (last && range.start <= last.end + 1n) {
+          if (range.end > last.end) last.end = range.end;
+          last.count += 1;
         } else {
-          out.push(...decompose(start, end, bits));
-          start = s;
-          end = e;
+          groups.push({ ...range });
         }
       }
-      out.push(...decompose(start, end, bits));
+      return groups;
+    };
+    const v6 = groupsOf(6);
+    const absorbed = v6.some(
+      (g) => g.start <= MAPPED && g.end >= MAPPED + 0xFFFFFFFFn,
+    );
+    const out = [];
+    if (!absorbed) {
+      for (const group of groupsOf(4)) {
+        if (group.count === 1 && group.bare !== null) out.push(group.bare);
+        else out.push(...decompose(group.start, group.end, 32));
+      }
     }
+    for (const group of v6) out.push(...decompose(group.start, group.end, 128));
     return setOf(out);
   },
 });
