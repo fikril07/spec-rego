@@ -1,18 +1,19 @@
-// L054-types: is_array, is_boolean, is_null, is_number, is_object, is_set, is_string, type_name. Its row is in
-// DESIGN.md "Leaves". The seed's stub: everything it registers throws this leaf's not-implemented RegoError; the
-// leaf's pull request replaces it whole.
+// L054-types: is_array, is_boolean, is_null, is_number, is_object, is_set, is_string, type_name
+// (DESIGN.md "Leaves"). OPA's type predicates and type_name: each takes any one value and
+// answers for every value, never undefined and never an error — a predicate is the boolean of
+// whether the value is of its type, and type_name is the type's name. The seven types are
+// told apart by the core value representation (core/value.js): null, booleans, RegoNumber,
+// strings, arrays, RegoObject and RegoSet, so a set is never an array and an object with
+// non-string keys is still an object.
 
-import { notImplemented } from '../core/errors.js';
 import { defineBuiltin } from '../core/registry.js';
+import { isArray, isBoolean, isNumber, isObject, isSet, isString, typeName } from '../core/value.js';
 
-const LEAF = 'L054-types';
-const stub = () => notImplemented(LEAF);
-
-defineBuiltin('is_array', { fn: stub });
-defineBuiltin('is_boolean', { fn: stub });
-defineBuiltin('is_null', { fn: stub });
-defineBuiltin('is_number', { fn: stub });
-defineBuiltin('is_object', { fn: stub });
-defineBuiltin('is_set', { fn: stub });
-defineBuiltin('is_string', { fn: stub });
-defineBuiltin('type_name', { fn: stub });
+defineBuiltin('is_array', { fn: ([v]) => isArray(v) });
+defineBuiltin('is_boolean', { fn: ([v]) => isBoolean(v) });
+defineBuiltin('is_null', { fn: ([v]) => v === null });
+defineBuiltin('is_number', { fn: ([v]) => isNumber(v) });
+defineBuiltin('is_object', { fn: ([v]) => isObject(v) });
+defineBuiltin('is_set', { fn: ([v]) => isSet(v) });
+defineBuiltin('is_string', { fn: ([v]) => isString(v) });
+defineBuiltin('type_name', { fn: ([v]) => typeName(v) });
