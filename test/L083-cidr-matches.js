@@ -39,3 +39,14 @@ test('an empty first operand answers without reading the second', () => {
   assert.deepEqual(value('x := net.cidr_contains_matches([], ["bad"])'), []);
   assert.deepEqual(value('x := net.cidr_contains_matches(["bad"], [])'), []);
 });
+
+test('a non-string element head is refused as operand 1 on either side', () => {
+  assert.throws(
+    () => rego({
+      query: 'x := net.cidr_contains_matches(["10.0.0.0/8"], [[null]])',
+      strict: true,
+    }),
+    (err) => err.message
+      === 'net.cidr_contains_matches: operand 1 must be string but got null',
+  );
+});

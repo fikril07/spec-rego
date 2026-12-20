@@ -40,8 +40,11 @@ function entriesOf(pos, operand) {
   return [];
 }
 
-const textOf = (pos, element) => operandOf(
-  NAME, pos, typeof element === 'string' ? element : element[0], 'string',
+// OPA reads both sides' element heads through one helper that always
+// names operand 1, so a non-string head on either side is refused as
+// operand 1.
+const textOf = (element) => operandOf(
+  NAME, 1, typeof element === 'string' ? element : element[0], 'string',
 );
 
 defineBuiltin(NAME, {
@@ -52,12 +55,12 @@ defineBuiltin(NAME, {
     const pairs = [];
     for (const [cidrKey, cidrElement] of cidrs) {
       for (const [matchKey, matchElement] of matches) {
-        const cidrText = textOf(1, cidrElement);
+        const cidrText = textOf(cidrElement);
         const cidr = parseCIDR(cidrText);
         if (cidr === null) {
           throw builtinError(NAME, `invalid CIDR address: ${cidrText}`);
         }
-        const matchText = textOf(2, matchElement);
+        const matchText = textOf(matchElement);
         const ip = parseIP(matchText);
         let other = ip === null ? null : addressOf(ip);
         if (other === null) {
