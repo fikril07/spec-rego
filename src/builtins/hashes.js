@@ -1,18 +1,24 @@
-// L086-hashes: crypto.md5, crypto.sha1, crypto.sha256 in plain JavaScript. Its row is in DESIGN.md "Leaves". The
-// seed's stub: everything it registers and exports throws this leaf's not-implemented RegoError; the leaf's pull
-// request replaces it whole.
+// L086-hashes: `crypto.md5`, `crypto.sha1` and `crypto.sha256`, the
+// lowercase hex digest of a string's UTF-8 bytes, computed in plain
+// JavaScript (hashes/md5.js, hashes/sha1.js, hashes/sha256.js). The
+// operand must be a string.
 
-import { notImplemented } from '../core/errors.js';
+import { operandOf } from '../core/operands.js';
 import { defineBuiltin } from '../core/registry.js';
+import { md5 } from './hashes/md5.js';
+import { sha1 } from './hashes/sha1.js';
+import { sha256 } from './hashes/sha256.js';
+import { utf8Bytes } from './hashes/utf8.js';
 
-const LEAF = 'L086-hashes';
-const stub = () => notImplemented(LEAF);
-
-defineBuiltin('crypto.md5', { fn: stub });
-defineBuiltin('crypto.sha1', { fn: stub });
-defineBuiltin('crypto.sha256', { fn: stub });
-
-// digest(algorithm, bytes): the digest (a Uint8Array) of `bytes` under md5, sha1 or sha256.
-export function digest() {
-  return notImplemented(LEAF);
+function digest(name, hash) {
+  return ([s]) => {
+    operandOf(name, 1, s, 'string');
+    return hash(utf8Bytes(s))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  };
 }
+
+defineBuiltin('crypto.md5', { fn: digest('crypto.md5', md5) });
+defineBuiltin('crypto.sha1', { fn: digest('crypto.sha1', sha1) });
+defineBuiltin('crypto.sha256', { fn: digest('crypto.sha256', sha256) });
