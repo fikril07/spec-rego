@@ -35,50 +35,71 @@ function encodeBase64(bytes, alphabet, pad) {
   return out;
 }
 
-// Go's decoder: carriage returns and newlines are skipped, padding
-// must complete the final group of four, and the error names the
-// first offending input byte. `padRequired` false also accepts a
-// final group of two or three characters with no padding.
-function decodeBase64(name, s, alphabet, padRequired) {
-  const value = new Map([...alphabet].map((ch, i) => [ch, i]));
-  const clean = [];
-  for (let i = 0; i < s.length; i += 1) {
-    if (s[i] !== '\r' && s[i] !== '\n') clean.push([s[i], i]);
-  }
+// Go's decoder, quantum by quantum: carriage returns and newlines
+// are skipped, padding must complete the final group of four and
+// nothing but newlines may follow it, and the error names the
+// input byte Go names -- the offending byte itself, the first pad
+// of a group whose remaining pads are wrong, the byte just past
+// the input when pads run out, and the group's start (counted
+// back over any newlines inside it) when the input ends mid-group
+// with no padding at all. Offsets are UTF-8 byte offsets.
+function decodeBase64(name, s, alphabet) {
+  const value = new Map([...alphabet].map((ch, i) => [ch.charCodeAt(0), i]));
+  const input = utf8Bytes(s);
   const fail = (at) => {
     throw builtinError(name, `illegal base64 data at input byte ${at}`);
   };
   const bytes = [];
-  let i = 0;
-  while (i < clean.length) {
-    const group = clean.slice(i, i + 4);
-    const chars = group.map(([ch]) => ch);
-    const pads = chars.filter((ch) => ch === '=').length;
-    const last = i + 4 >= clean.length;
-    if (group.length < 4 && (padRequired || group.length < 2)) {
-      fail(group[0][1]);
+  let si = 0;
+  for (;;) {
+    const dbuf = [];
+    let padAt = -1;
+    while (dbuf.length < 4) {
+      if (si >= input.length) {
+        if (dbuf.length === 0) return bytes;
+        fail(input.length - dbuf.length);
+      }
+      const x = input[si];
+      si += 1;
+      const v = value.get(x);
+      if (v !== undefined) {
+        dbuf.push(v);
+      } else if (x === 0x3D) { // '='
+        padAt = si - 1;
+        break;
+      } else if (x !== 0x0D && x !== 0x0A) {
+        fail(si - 1);
+      }
     }
-    if (pads > 0 && (!last || group.length < 4 || pads > 2
-      || chars.indexOf('=') < 4 - pads)) {
-      fail(group[chars.indexOf('=')][1]);
+    if (padAt === -1) {
+      bytes.push(
+        (dbuf[0] << 2) | (dbuf[1] >> 4),
+        ((dbuf[1] & 15) << 4) | (dbuf[2] >> 2),
+        ((dbuf[2] & 3) << 6) | dbuf[3],
+      );
+      continue;
     }
-    const nums = group.map(([ch, at]) => {
-      if (ch === '=') return 0;
-      const v = value.get(ch);
-      if (v === undefined) fail(at);
-      return v;
-    });
-    while (nums.length < 4) nums.push(0);
-    bytes.push((nums[0] << 2) | (nums[1] >> 4));
-    if (chars.length > 2 && chars[2] !== '=') {
-      bytes.push(((nums[1] & 15) << 4) | (nums[2] >> 2));
+    if (dbuf.length < 2) fail(padAt);
+    let pads = 4 - dbuf.length - 1;
+    while (pads > 0) {
+      if (si >= input.length) fail(input.length);
+      const x = input[si];
+      si += 1;
+      if (x === 0x0D || x === 0x0A) continue;
+      if (x !== 0x3D) fail(padAt);
+      pads -= 1;
     }
-    if (chars.length > 3 && chars[3] !== '=') {
-      bytes.push(((nums[2] & 3) << 6) | nums[3]);
+    bytes.push((dbuf[0] << 2) | (dbuf[1] >> 4));
+    if (dbuf.length === 3) {
+      bytes.push(((dbuf[1] & 15) << 4) | (dbuf[2] >> 2));
     }
-    i += 4;
+    while (si < input.length) {
+      const x = input[si];
+      if (x !== 0x0D && x !== 0x0A) fail(si);
+      si += 1;
+    }
+    return bytes;
   }
-  return bytes;
 }
 
 function stringOperand(name, s) {
@@ -90,14 +111,12 @@ function encoder(name, alphabet, pad) {
   return ([s]) => encodeBase64(utf8Bytes(stringOperand(name, s)), alphabet, pad);
 }
 
-function decoder(name, alphabet, padRequired) {
-  return ([s]) => utf8String(
-    decodeBase64(name, stringOperand(name, s), alphabet, padRequired),
-  );
+function decoder(name, alphabet) {
+  return ([s]) => utf8String(decodeBase64(name, stringOperand(name, s), alphabet));
 }
 
 defineBuiltin('base64.encode', { fn: encoder('base64.encode', STD, true) });
-defineBuiltin('base64.decode', { fn: decoder('base64.decode', STD, true) });
+defineBuiltin('base64.decode', { fn: decoder('base64.decode', STD) });
 defineBuiltin('base64url.encode', { fn: encoder('base64url.encode', URL, true) });
 defineBuiltin('base64url.encode_no_pad', {
   fn: encoder('base64url.encode_no_pad', URL, false),
@@ -105,11 +124,15 @@ defineBuiltin('base64url.encode_no_pad', {
 defineBuiltin('base64url.decode', {
   fn: ([s]) => {
     stringOperand('base64url.decode', s);
-    if (/^[A-Za-z0-9_\-=\r\n]*$/.test(s)
-      && (/[\r\n]/.test(s) || s.length % 4 === 1)) {
-      throw builtinError('base64url.decode', `illegal base64url string: ${s}`);
+    let text = s;
+    if (!text.endsWith('=')) {
+      const rest = utf8Bytes(text).length % 4;
+      if (rest === 1) {
+        throw builtinError('base64url.decode', `illegal base64url string: ${s}`);
+      }
+      if (rest !== 0) text += '='.repeat(4 - rest);
     }
-    return utf8String(decodeBase64('base64url.decode', s, URL, false));
+    return utf8String(decodeBase64('base64url.decode', text, URL));
   },
 });
 
@@ -117,7 +140,7 @@ defineBuiltin('base64.is_valid', {
   fn: ([s]) => {
     stringOperand('base64.is_valid', s);
     try {
-      decodeBase64('base64.is_valid', s, STD, true);
+      decodeBase64('base64.is_valid', s, STD);
       return true;
     } catch {
       return false;
@@ -134,23 +157,29 @@ defineBuiltin('hex.encode', {
 defineBuiltin('hex.decode', {
   fn: ([s]) => {
     stringOperand('hex.decode', s);
+    const input = utf8Bytes(s);
+    const digit = (byte) => {
+      if (byte >= 0x30 && byte <= 0x39) return byte - 0x30;
+      if (byte >= 0x61 && byte <= 0x66) return byte - 0x61 + 10;
+      if (byte >= 0x41 && byte <= 0x46) return byte - 0x41 + 10;
+      const code = byte.toString(16).toUpperCase().padStart(4, '0');
+      // Go's %#U shows the byte as a quoted character when the
+      // rune of that value is printable.
+      const shown = (byte >= 0x20 && byte <= 0x7E)
+        || (byte >= 0xA1 && byte !== 0xAD)
+        ? ` '${String.fromCodePoint(byte)}'` : '';
+      throw builtinError(
+        'hex.decode',
+        `encoding/hex: invalid byte: U+${code}${shown}`,
+      );
+    };
     const bytes = [];
-    for (let i = 0; i < s.length; i += 2) {
-      const pair = s.slice(i, i + 2);
-      for (const ch of pair) {
-        if (!/[0-9a-fA-F]/.test(ch)) {
-          const code = ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0');
-          const shown = ch >= ' ' && ch !== '\u007f' ? ` '${ch}'` : '';
-          throw builtinError(
-            'hex.decode',
-            `encoding/hex: invalid byte: U+${code}${shown}`,
-          );
-        }
-      }
-      if (pair.length < 2) {
+    for (let i = 0; i < input.length; i += 2) {
+      const hi = digit(input[i]);
+      if (i + 1 >= input.length) {
         throw builtinError('hex.decode', 'encoding/hex: odd length hex string');
       }
-      bytes.push(Number.parseInt(pair, 16));
+      bytes.push((hi << 4) | digit(input[i + 1]));
     }
     return utf8String(bytes);
   },

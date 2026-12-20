@@ -40,3 +40,15 @@ test('a refused decode is a builtin error in Go words', () => {
     (err) => err.message === 'hex.decode: encoding/hex: odd length hex string',
   );
 });
+
+test('decode errors name the byte Go names, url decode pads as OPA does', () => {
+  assert.throws(
+    () => rego({ query: 'x := base64.decode("Zg=")', strict: true }),
+    (err) => err.message === 'base64.decode: illegal base64 data at input byte 3',
+  );
+  assert.throws(
+    () => rego({ query: 'x := base64url.decode("Zm9v!")', strict: true }),
+    (err) => err.message === 'base64url.decode: illegal base64url string: Zm9v!',
+  );
+  assert.equal(value('x := base64url.decode("Zg")'), 'f');
+});
