@@ -41,3 +41,17 @@ test('a malformed pattern is a builtin error in gobwas words', () => {
       === 'glob.match: operand 2 must be one of {array, null} but got number',
   );
 });
+
+test('a class is a range only as its first three characters', () => {
+  assert.equal(value('x := glob.match("[xa-c]", null, "-")'), true);
+  assert.equal(value('x := glob.match("[xa-c]", null, "b")'), false);
+  assert.throws(
+    () => rego({ query: 'x := glob.match("[a-cx]", null, "b")', strict: true }),
+    (err) => err.message
+      === 'glob.match: glob: syntax error at 5: expected close range character',
+  );
+  assert.throws(
+    () => rego({ query: 'x := glob.match("{", null, "a")', strict: true }),
+    (err) => err.message === 'glob.match: glob: syntax error at 1: unclosed `{`',
+  );
+});
