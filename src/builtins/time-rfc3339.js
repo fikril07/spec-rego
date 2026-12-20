@@ -111,6 +111,16 @@ function utf8(ch) {
 
 class ParseFailure extends Error {}
 
+// The field ranges Go checks once the whole text has been read, in
+// Go's order; `range` throws the refusal for the first one broken.
+function checkRanges(range, { year, month, day, hour, minute, second }) {
+  if (month < 1 || month > 12) range('month');
+  if (hour > 23) range('hour');
+  if (minute > 59) range('minute');
+  if (second > 59) range('second');
+  if (day < 1 || day > daysInMonth(year, month)) range('day');
+}
+
 function parseRfc3339(value) {
   let rest = value;
   const fail = (chunk) => {
@@ -173,11 +183,7 @@ function parseRfc3339(value) {
     );
   }
 
-  if (month < 1 || month > 12) range('month');
-  if (hour > 23) range('hour');
-  if (minute > 59) range('minute');
-  if (second > 59) range('second');
-  if (day < 1 || day > daysInMonth(year, month)) range('day');
+  checkRanges(range, { year, month, day, hour, minute, second });
 
   const ns = daysFromCivil(year, month, day) * DAY_NS
     + BigInt(hour * 3600 + minute * 60 + second - offset) * 1000000000n
