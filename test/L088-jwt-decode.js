@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import test from 'node:test';
 
 import { rego } from '../src/index.js';
@@ -47,5 +48,17 @@ test('a non-string operand is an operand error', () => {
   assert.throws(
     () => rego({ query: 'x := io.jwt.decode(input.a)', input: '{"a":1}', strict: true }),
     (err) => err.message === 'io.jwt.decode: operand 1 must be string but got number',
+  );
+});
+
+test('a large nested token and a non-printable refusal', () => {
+  const b64 = (s) => Buffer.from(s).toString('base64url');
+  const inner = `${b64('{"alg":"HS256"}')}.${b64(JSON.stringify({ a: 'x'.repeat(150000) }))}.AQI`;
+  const outer = `${b64('{"cty":"JWT"}')}.${b64(JSON.stringify(inner))}.AQI`;
+  const got = value('x := io.jwt.decode(input.a)', { input: JSON.stringify({ a: outer }) });
+  assert.equal(got[1].a.length, 150000);
+  assert.throws(
+    () => rego({ query: `x := io.jwt.decode("${b64('\ufeff{"a":1}')}.e30.AQI")`, strict: true }),
+    (err) => err.message.includes("invalid character '\\ufeff'"),
   );
 });

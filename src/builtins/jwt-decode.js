@@ -15,6 +15,16 @@ import { parseJsonBytes } from './jwt-decode/json.js';
 
 const NAME = 'io.jwt.decode';
 
+// The bytes as a string of code units, in chunks a spread can carry:
+// a nested token's section can be far longer than one spread allows.
+function bytesText(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 8192) {
+    out += String.fromCharCode(...bytes.slice(i, i + 8192));
+  }
+  return out;
+}
+
 function section(text, bytes, what) {
   try {
     return decodeSection(text, bytes);
@@ -70,7 +80,7 @@ function decodeToken(sections) {
       else inner[inner.length - 1].push(b);
     }
     return decodeToken(inner.map((bytes) => ({
-      text: String.fromCharCode(...bytes),
+      text: bytesText(bytes),
       bytes,
     })));
   }

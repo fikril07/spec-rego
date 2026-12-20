@@ -1,19 +1,15 @@
-// JSON text (as bytes, the way a JWT section decodes) to a Rego
-// value, with the refusal messages OPA's json.unmarshal gives: the
-// same words a JWT header or payload refusal carries after its
-// prefix. A number keeps its text, a repeated object key keeps the
-// last value, invalid UTF-8 inside a string becomes one replacement
-// character per byte, and a second value after the first is refused
-// the way OPA's trailing-token check refuses it.
+// JSON text (as bytes, the way a JWT section decodes) to a Rego value,
+// with OPA's json.unmarshal refusal messages. A number keeps its text, a
+// repeated key keeps the last value, invalid UTF-8 in a string becomes
+// one replacement character per byte, and a second value is refused.
 
 import { RegoNumber } from '../../core/number.js';
 import { arrayOf, objectOf } from '../../core/value.js';
-
 const MAX_DEPTH = 10000;
 
-function fail(message) {
-  throw new Error(message);
-}
+const PRINTABLE = /^[\p{L}\p{M}\p{N}\p{P}\p{S}]$/u; // Go's printable runes
+
+const fail = (message) => { throw new Error(message); };
 
 /** Go's quoting of the character at `bytes[i]` for an error message. */
 function quoteAt(bytes, i) {
@@ -25,8 +21,13 @@ function quoteAt(bytes, i) {
   if (b === 0x27) return `'\\''`;
   if (named[b] !== undefined) return `'${named[b]}'`;
   const rune = readRune(bytes, i);
-  if (rune !== null && rune.cp >= 0x20 && rune.cp !== 0x7f) {
-    return `'${String.fromCodePoint(rune.cp)}'`;
+  if (rune !== null) {
+    const ch = String.fromCodePoint(rune.cp);
+    if (ch === ' ' || PRINTABLE.test(ch)) return `'${ch}'`;
+    if (rune.cp >= 0x80) {
+      const [mark, width] = rune.cp < 0x10000 ? ['u', 4] : ['U', 8];
+      return `'\\${mark}${rune.cp.toString(16).padStart(width, '0')}'`;
+    }
   }
   return `'\\x${b.toString(16).padStart(2, '0')}'`;
 }
@@ -147,7 +148,11 @@ class Reader {
       if (this.peek() === 0x2b || this.peek() === 0x2d) this.i += 1;
       this.owedDigits();
     }
-    return String.fromCharCode(...this.bytes.slice(start, this.i));
+    let out = '';
+    for (let at = start; at < this.i; at += 8192) {
+      out += String.fromCharCode(...this.bytes.slice(at, Math.min(at + 8192, this.i)));
+    }
+    return out;
   }
 
   literal(word, value) {
